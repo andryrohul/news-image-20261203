@@ -1,610 +1,680 @@
 #!/usr/bin/env python3
-"""THE DAILY WORLD - one page that sums up the world news of Thursday 3 December 2026.
-Drawn entirely with the Python standard library: a hand-built 7x9 bitmap type,
-a small scanline renderer, 2x supersampling and a filtered PNG encoder."""
-import os, zlib, struct
-from math import sqrt
+"""THE DAILY WORLD - one-image summary of Thursday 3 December 2026.
+Fresh V2 build: richer dawn-Kyiv hero, Hormuz map, markets panel,
+38 date-checked stories. Python standard library only; own PNG encoder.
+Renders at 2x and downscales (supersampling). Deterministic (LCG only).
+"""
+import os, struct, zlib
 
 SS = 2                      # supersampling factor
-W, H = 1000, 1024           # final image size (kit cap: 1024 x 1024)
+FW, FH = 1000, 1024         # final size
+W, H = FW * SS, FH * SS     # render size
 
-# ---------------------------------------------------------------- type -----
-# 7 wide x 9 tall glyphs. Rows 0-6 carry cap height, 2-6 x-height, 7-8 descenders.
-F = {
-'A':("...#...","..#.#..","..#.#..",".#...#.","#######","#.....#","#.....#",".......","......."),
-'B':("######.","#.....#","#.....#","######.","#.....#","#.....#","######.",".......","......."),
-'C':(".#####.","#.....#","#......","#......","#......","#.....#",".#####.",".......","......."),
-'D':("######.","#.....#","#.....#","#.....#","#.....#","#.....#","######.",".......","......."),
-'E':("#######","#......","#......","######.","#......","#......","#######",".......","......."),
-'F':("#######","#......","#......","######.","#......","#......","#......",".......","......."),
-'G':(".#####.","#.....#","#......","#.#####","#.....#","#.....#",".#####.",".......","......."),
-'H':("#.....#","#.....#","#.....#","#######","#.....#","#.....#","#.....#",".......","......."),
-'I':("#######","...#...","...#...","...#...","...#...","...#...","#######",".......","......."),
-'J':("#######","....#..","....#..","....#..","....#..","#...#..",".###...",".......","......."),
-'K':("#.....#","#....#.","#...#..","####...","#...#..","#....#.","#.....#",".......","......."),
-'L':("#......","#......","#......","#......","#......","#......","#######",".......","......."),
-'M':("#.....#","##...##","#.#.#.#","#.#.#.#","#.....#","#.....#","#.....#",".......","......."),
-'N':("#.....#","##....#","#.#...#","#..#..#","#...#.#","#....##","#.....#",".......","......."),
-'O':(".#####.","#.....#","#.....#","#.....#","#.....#","#.....#",".#####.",".......","......."),
-'P':("######.","#.....#","#.....#","######.","#......","#......","#......",".......","......."),
-'Q':(".#####.","#.....#","#.....#","#.....#","#...#.#","#....#.",".####.#",".......","......."),
-'R':("######.","#.....#","#.....#","######.","#...#..","#....#.","#.....#",".......","......."),
-'S':(".######","#......","#......",".#####.","......#","......#","######.",".......","......."),
-'T':("#######","...#...","...#...","...#...","...#...","...#...","...#...",".......","......."),
-'U':("#.....#","#.....#","#.....#","#.....#","#.....#","#.....#",".#####.",".......","......."),
-'V':("#.....#","#.....#","#.....#","#.....#","#.....#",".#...#.","..#.#..",".......","......."),
-'W':("#.....#","#.....#","#.....#","#.#.#.#","#.#.#.#","##...##","#.....#",".......","......."),
-'X':("#.....#",".#...#.","..#.#..","...#...","..#.#..",".#...#.","#.....#",".......","......."),
-'Y':("#.....#","#.....#",".#...#.","..#.#..","...#...","...#...","...#...",".......","......."),
-'Z':("#######","......#",".....#.","....#..","...#...","..#....","#######",".......","......."),
-'a':(".......",".......",".#####.","......#",".######","#.....#",".######",".......","......."),
-'b':("#......","#......","#......","######.","#.....#","#.....#","######.",".......","......."),
-'c':(".......",".......",".#####.","#......","#......","#......",".#####.",".......","......."),
-'d':("......#","......#","......#",".######","#.....#","#.....#",".######",".......","......."),
-'e':(".......",".......",".#####.","#.....#","#######","#......",".#####.",".......","......."),
-'f':("..####.","..#....","..#....",".######","..#....","..#....","..#....",".......","......."),
-'g':(".......",".......",".######","#.....#","#.....#",".######","......#","#.....#",".#####."),
-'h':("#......","#......","#......","######.","#.....#","#.....#","#.....#",".......","......."),
-'i':("...#...",".......","..##...","...#...","...#...","...#...",".#####.",".......","......."),
-'j':("....#..",".......","...##..","....#..","....#..","....#..","....#..","#...#..",".###..."),
-'k':("#......","#......","#....#.","#...#..","####...","#...#..","#....#.",".......","......."),
-'l':(".##....","..#....","..#....","..#....","..#....","..#....",".###...",".......","......."),
-'m':(".......",".......","##.##..","#.#.#.#","#.#.#.#","#.....#","#.....#",".......","......."),
-'n':(".......",".......","######.","#.....#","#.....#","#.....#","#.....#",".......","......."),
-'o':(".......",".......",".#####.","#.....#","#.....#","#.....#",".#####.",".......","......."),
-'p':(".......",".......","######.","#.....#","#.....#","######.","#......","#......","#......"),
-'q':(".......",".......",".######","#.....#","#.....#",".######","......#","......#","....##."),
-'r':(".......",".......","#.###..","##.....","#......","#......","#......",".......","......."),
-'s':(".......",".......",".######","#......",".#####.","......#","######.",".......","......."),
-'t':("..#....","..#....",".#####.","..#....","..#....","..#....","...##..",".......","......."),
-'u':(".......",".......","#.....#","#.....#","#.....#","#....##",".####.#",".......","......."),
-'v':(".......",".......","#.....#","#.....#","#.....#",".#...#.","..#.#..",".......","......."),
-'w':(".......",".......","#.....#","#.....#","#.#.#.#","#.#.#.#",".#...#.",".......","......."),
-'x':(".......",".......","#.....#",".#...#.","..#.#..",".#...#.","#.....#",".......","......."),
-'y':(".......",".......","#.....#","#.....#","#.....#",".######","......#","#.....#",".#####."),
-'z':(".......",".......","#######",".....#.","....#..","...#...","..#....","#######","......."),
-'0':(".#####.","#....##","#...#.#","#..#..#","#.#...#","##....#",".#####.",".......","......."),
-'1':("...#...","..##...","...#...","...#...","...#...","...#...","#######",".......","......."),
-'2':(".#####.","#.....#","......#","....##.","...#...","..#....","#######",".......","......."),
-'3':("#######",".....#.","....#..","..####.","......#","#.....#",".#####.",".......","......."),
-'4':("....#..","...##..","..#.#..","#....#.","#######",".....#.",".....#.",".......","......."),
-'5':("#######","#......","######.","......#","......#","#.....#",".#####.",".......","......."),
-'6':(".#####.","#......","#......","######.","#.....#","#.....#",".#####.",".......","......."),
-'7':("#######","......#",".....#.","....#..","....#..","...#...","...#...",".......","......."),
-'8':(".#####.","#.....#","#.....#",".#####.","#.....#","#.....#",".#####.",".......","......."),
-'9':(".#####.","#.....#","#.....#",".######","......#","......#",".#####.",".......","......."),
-'.':(".......",".......",".......",".......",".......",".......",".##....",".......","......."),
-',':(".......",".......",".......",".......",".......",".......",".##....",".##....",".#....."),
-':':(".......",".......",".##....",".##....",".......",".......",".##....",".##....","......."),
-';':(".......",".......",".##....",".##....",".......",".......",".##....",".##....",".#....."),
-"'":(".##....",".##....","..#....",".......",".......",".......",".......",".......","......."),
-'"':(".##.##.",".##.##.","..#.#..",".......",".......",".......",".......",".......","......."),
-'!':("...#...","...#...","...#...","...#...","...#...",".......","...#...",".......","......."),
-'?':(".#####.","#.....#","......#",".....#.","....#..",".......","....#..",".......","......."),
-'-':(".......",".......",".......",".#####.",".#####.",".......",".......",".......","......."),
-'(':("....#..","...#...","..#....","..#....","..#....","..#....","...#...","....#..","......."),
-')':("..#....","...#...","....#..","....#..","....#..","....#..","...#...","..#....","......."),
-'/':("......#","......#",".....#.","....#..","...#...","..#....",".#.....","#......","#......"),
-'%':("##....#","##...#.","......#",".....#.","....#..","...#...","..#....",".#...##","#....##"),
-'&':(".####..","#....#.","#....#.","..#.#..","...#...",".#..##.","#....#.",".#...#.","..###.#"),
-'$':("..#....",".#####.","#.#.#.#","#.#....",".#####.","....#.#",".#####.","..#....","......."),
-'+':(".......",".......","...#...","...#...",".#####.","...#...","...#...",".......","......."),
-'=':(".......",".......",".......",".#####.",".......",".#####.",".......",".......","......."),
-'*':(".......",".#.#.#.","..###..","#######","..###..",".#.#.#.",".......",".......","......."),
-'#':(".#...#.",".#...#.","#######",".#...#.",".#...#.","#######",".#...#.",".#...#.","......."),
-'\u2022':(".......",".......",".......","..###..","..###..","..###..",".......",".......","......."),
-'\u00b7':(".......",".......",".......",".......","..##...","..##...",".......",".......","......."),
-'\u00b0':(".##....","#..#...",".##....",".......",".......",".......",".......",".......","......."),
-}
-BLANK = (".......",) * 9
-MAPC = {'\u2019': "'", '\u2018': "'", '\u201c': '"', '\u201d': '"',
-        '\u2013': '-', '\u2014': '-', '\u2212': '-', '\u00e1': 'a',
-        '\u00e9': 'e', '\u00ed': 'i', '\u00f3': 'o', '\u00fa': 'u',
-        '\u2026': '.', '\u00a5': 'Y', '\u2192': '-', '\u00a3': '$'}
+# ---------------------------------------------------------------- canvas
+class Canvas:
+    def __init__(self, w, h, bg):
+        self.w, self.h = w, h
+        self.px = bytearray(bytes(bg) * (w * h))
 
-def clean(s):
-    return ''.join(MAPC.get(ch, ch) for ch in s)
+    def set(self, x, y, c):
+        if 0 <= x < self.w and 0 <= y < self.h:
+            i = (y * self.w + x) * 3
+            self.px[i:i + 3] = bytes(c)
 
-# ------------------------------------------------------------- canvas ------
-class CV:
-    def __init__(self, w, h):
-        self.w, self.h = w * SS, h * SS
-        self.b = bytearray(self.w * self.h * 3)
+    def blend(self, x, y, c, a):
+        if 0 <= x < self.w and 0 <= y < self.h:
+            i = (y * self.w + x) * 3
+            p = self.px
+            p[i] = int(p[i] + (c[0] - p[i]) * a)
+            p[i + 1] = int(p[i + 1] + (c[1] - p[i + 1]) * a)
+            p[i + 2] = int(p[i + 2] + (c[2] - p[i + 2]) * a)
 
-    def fill(self, x, y, w, h, c):
-        x0, y0 = max(0, int(x * SS)), max(0, int(y * SS))
-        x1, y1 = min(self.w, int((x + w) * SS)), min(self.h, int((y + h) * SS))
+    def rect(self, x, y, w, h, c):
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(self.w, x + w), min(self.h, y + h)
         if x1 <= x0 or y1 <= y0:
             return
         row = bytes(c) * (x1 - x0)
-        n = len(row)
         for yy in range(y0, y1):
             i = (yy * self.w + x0) * 3
-            self.b[i:i + n] = row
+            self.px[i:i + len(row)] = row
 
-    def blend(self, x, y, w, h, c, a):
-        x0, y0 = max(0, int(x * SS)), max(0, int(y * SS))
-        x1, y1 = min(self.w, int((x + w) * SS)), min(self.h, int((y + h) * SS))
-        if x1 <= x0 or y1 <= y0 or a <= 0:
-            return
-        ia = 1.0 - a
-        r, g, bl = c
-        b = self.b
-        for yy in range(y0, y1):
-            i = (yy * self.w + x0) * 3
-            for xx in range(x0, x1):
-                b[i] = int(b[i] * ia + r * a)
-                b[i + 1] = int(b[i + 1] * ia + g * a)
-                b[i + 2] = int(b[i + 2] * ia + bl * a)
-                i += 3
-
-    def vgrad(self, x, y, w, h, c0, c1):
-        y0, y1 = int(y * SS), int((y + h) * SS)
-        steps = max(1, y1 - y0)
-        for i, yy in enumerate(range(y0, y1)):
-            t = i / steps
-            c = (int(c0[0] + (c1[0] - c0[0]) * t),
-                 int(c0[1] + (c1[1] - c0[1]) * t),
-                 int(c0[2] + (c1[2] - c0[2]) * t))
-            self.fill(x, yy / SS, w, 1.0 / SS + 0.01, c)
-
-    def ell(self, cx, cy, rx, ry, c, a=1.0):
-        y0, y1 = int((cy - ry) * SS), int((cy + ry) * SS)
-        for yy in range(max(0, y0), min(self.h, y1)):
-            dy = (yy / SS - cy) / ry
-            if abs(dy) >= 1:
-                continue
-            dx = rx * sqrt(1 - dy * dy)
-            if a >= 1.0:
-                self.fill(cx - dx, yy / SS, 2 * dx, 1.0 / SS + 0.01, c)
+    def vgrad(self, x, y, w, h, stops):
+        """Vertical gradient; stops = [(pos0..1, colour), ...]."""
+        for yy in range(y, y + h):
+            t = (yy - y) / max(1, h - 1)
+            for k in range(len(stops) - 1):
+                p0, c0 = stops[k]
+                p1, c1 = stops[k + 1]
+                if p0 <= t <= p1:
+                    f = 0.0 if p1 == p0 else (t - p0) / (p1 - p0)
+                    c = tuple(int(c0[i] + (c1[i] - c0[i]) * f) for i in range(3))
+                    break
             else:
-                self.blend(cx - dx, yy / SS, 2 * dx, 1.0 / SS + 0.01, c, a)
+                c = stops[-1][1]
+            self.rect(x, yy, w, 1, c)
 
-    def circ(self, cx, cy, r, c):
-        self.ell(cx, cy, r, r, c)
+    def disc(self, cx, cy, r, c, a=1.0):
+        for yy in range(cy - r, cy + r + 1):
+            dy = yy - cy
+            rem = r * r - dy * dy
+            if rem < 0:
+                continue
+            dx = int(rem ** 0.5)
+            for xx in range(cx - dx, cx + dx + 1):
+                if a >= 1.0:
+                    self.set(xx, yy, c)
+                else:
+                    self.blend(xx, yy, c, a)
+
+    def soft_disc(self, cx, cy, r, c, a):
+        """Radial-falloff disc for glows and smoke."""
+        if r <= 0:
+            return
+        for yy in range(cy - r, cy + r + 1):
+            for xx in range(cx - r, cx + r + 1):
+                d2 = (xx - cx) ** 2 + (yy - cy) ** 2
+                if d2 < r * r:
+                    f = 1.0 - (d2 ** 0.5) / r
+                    self.blend(xx, yy, c, a * f * f)
+
+    def line(self, x0, y0, x1, y1, c, th=2, a=1.0):
+        n = max(abs(x1 - x0), abs(y1 - y0), 1)
+        r = max(0, th // 2)
+        for i in range(n + 1):
+            x = x0 + (x1 - x0) * i // n
+            y = y0 + (y1 - y0) * i // n
+            if r == 0:
+                if a >= 1.0:
+                    self.set(x, y, c)
+                else:
+                    self.blend(x, y, c, a)
+            else:
+                self.disc(x, y, r, c, a)
 
     def poly(self, pts, c, a=1.0):
         ys = [p[1] for p in pts]
-        y0, y1 = int(min(ys) * SS), int(max(ys) * SS)
-        n = len(pts)
-        for yy in range(max(0, y0), min(self.h, y1)):
-            yf = yy / SS
+        for yy in range(min(ys), max(ys) + 1):
             xs = []
-            for i in range(n):
-                xa, ya = pts[i]
-                xb, yb = pts[(i + 1) % n]
-                if (ya <= yf < yb) or (yb <= yf < ya):
-                    xs.append(xa + (xb - xa) * (yf - ya) / (yb - ya))
+            for i in range(len(pts)):
+                x0, y0 = pts[i]
+                x1, y1 = pts[(i + 1) % len(pts)]
+                if (y0 <= yy < y1) or (y1 <= yy < y0):
+                    xs.append(x0 + (yy - y0) * (x1 - x0) // (y1 - y0))
             xs.sort()
             for i in range(0, len(xs) - 1, 2):
-                if a >= 1.0:
-                    self.fill(xs[i], yf, xs[i + 1] - xs[i], 1.0 / SS + 0.01, c)
-                else:
-                    self.blend(xs[i], yf, xs[i + 1] - xs[i], 1.0 / SS + 0.01, c, a)
+                for xx in range(xs[i], xs[i + 1] + 1):
+                    if a >= 1.0:
+                        self.set(xx, yy, c)
+                    else:
+                        self.blend(xx, yy, c, a)
 
-    def line(self, x0, y0, x1, y1, w, c, a=1.0):
-        steps = int(max(abs(x1 - x0), abs(y1 - y0)) * SS) + 1
-        for i in range(steps + 1):
-            t = i / steps
-            x, y = x0 + (x1 - x0) * t, y0 + (y1 - y0) * t
-            if a >= 1.0:
-                self.fill(x - w / 2, y - w / 2, w, w, c)
-            else:
-                self.blend(x - w / 2, y - w / 2, w, w, c, a)
+# ---------------------------------------------------------------- rng
+class LCG:
+    def __init__(self, seed):
+        self.s = seed
+    def next(self, n):
+        self.s = (self.s * 1103515245 + 12345) & 0x7FFFFFFF
+        return self.s % n
 
-    # ---- text ----
-    def tw(self, s, size, bold=False, sp=1.2):
-        s = clean(s)
-        adv = 7 * size / 9.0 + sp
-        return max(0.0, len(s) * adv - sp) if s else 0.0
+# ---------------------------------------------------------------- font (5x7)
+_F = {
+ 'A': "01110 10001 10001 11111 10001 10001 10001",
+ 'B': "11110 10001 10001 11110 10001 10001 11110",
+ 'C': "01110 10001 10000 10000 10000 10001 01110",
+ 'D': "11100 10010 10001 10001 10001 10010 11100",
+ 'E': "11111 10000 10000 11110 10000 10000 11111",
+ 'F': "11111 10000 10000 11110 10000 10000 10000",
+ 'G': "01110 10001 10000 10111 10001 10001 01111",
+ 'H': "10001 10001 10001 11111 10001 10001 10001",
+ 'I': "01110 00100 00100 00100 00100 00100 01110",
+ 'J': "00111 00010 00010 00010 00010 10010 01100",
+ 'K': "10001 10010 10100 11000 10100 10010 10001",
+ 'L': "10000 10000 10000 10000 10000 10000 11111",
+ 'M': "10001 11011 10101 10101 10001 10001 10001",
+ 'N': "10001 11001 10101 10011 10001 10001 10001",
+ 'O': "01110 10001 10001 10001 10001 10001 01110",
+ 'P': "11110 10001 10001 11110 10000 10000 10000",
+ 'Q': "01110 10001 10001 10001 10101 10010 01101",
+ 'R': "11110 10001 10001 11110 10100 10010 10001",
+ 'S': "01111 10000 10000 01110 00001 00001 11110",
+ 'T': "11111 00100 00100 00100 00100 00100 00100",
+ 'U': "10001 10001 10001 10001 10001 10001 01110",
+ 'V': "10001 10001 10001 10001 10001 01010 00100",
+ 'W': "10001 10001 10001 10101 10101 10101 01010",
+ 'X': "10001 01010 00100 00100 00100 01010 10001",
+ 'Y': "10001 01010 00100 00100 00100 00100 00100",
+ 'Z': "11111 00001 00010 00100 01000 10000 11111",
+ '0': "01110 10001 10011 10101 11001 10001 01110",
+ '1': "00100 01100 00100 00100 00100 00100 01110",
+ '2': "01110 10001 00001 00010 00100 01000 11111",
+ '3': "11111 00010 00100 00010 00001 10001 01110",
+ '4': "00010 00110 01010 10010 11111 00010 00010",
+ '5': "11111 10000 11110 00001 00001 10001 01110",
+ '6': "00110 01000 10000 11110 10001 10001 01110",
+ '7': "11111 00001 00010 00100 01000 01000 01000",
+ '8': "01110 10001 10001 01110 10001 10001 01110",
+ '9': "01110 10001 10001 01111 00001 00010 01100",
+ ' ': "00000 00000 00000 00000 00000 00000 00000",
+ '.': "00000 00000 00000 00000 00000 01100 01100",
+ ',': "00000 00000 00000 00000 01100 00100 01000",
+ "'": "00100 00100 01000 00000 00000 00000 00000",
+ '-': "00000 00000 00000 01110 00000 00000 00000",
+ '%': "11001 11010 00010 00100 01000 01011 10011",
+ '$': "00100 01111 10100 01110 00101 11110 00100",
+ ':': "00000 01100 01100 00000 01100 01100 00000",
+ ';': "00000 01100 01100 00000 01100 00100 01000",
+ '!': "00100 00100 00100 00100 00100 00000 00100",
+ '?': "01110 10001 00001 00110 00100 00000 00100",
+ '(': "00010 00100 01000 01000 01000 00100 00010",
+ ')': "01000 00100 00010 00010 00010 00100 01000",
+ '&': "01100 10010 10100 01000 10101 10010 01101",
+ '/': "00001 00010 00010 00100 01000 01000 10000",
+ '+': "00000 00100 00100 01110 00100 00100 00000",
+ '°': "01100 10010 10010 01100 00000 00000 00000",
+ '·': "00000 00000 00000 01100 01100 00000 00000",
+ '"': "01010 01010 00000 00000 00000 00000 00000",
+ '*': "00000 00100 10101 01110 10101 00100 00000",
+ '#': "01010 01010 11111 01010 11111 01010 01010",
+ '@': "01110 10001 10111 10101 10110 10000 01110",
+ '=': "00000 00000 01110 00000 01110 00000 00000",
+}
+FONT = {k: v.split() for k, v in _F.items()}
 
-    def text(self, x, y, s, size, c, bold=False, sp=1.2):
-        s = clean(s)
-        cell = size / 9.0
-        adv = 7 * cell + sp
-        cx = x
-        for ch in s:
-            g = F.get(ch, BLANK)
-            for r in range(9):
-                row = g[r]
-                for col in range(7):
-                    if row[col] == '#':
-                        self.fill(cx + col * cell, y + r * cell, cell + 0.06, cell + 0.06, c)
-                        if bold:
-                            self.fill(cx + col * cell + cell * 0.45, y + r * cell,
-                                      cell + 0.06, cell + 0.06, c)
-            cx += adv
-        return cx - sp - x
+def text_w(s, u):
+    return len(s) * 6 * u
 
-    def wrap(self, s, size, maxw, bold=False, sp=1.2):
-        words = clean(s).split()
-        lines, cur = [], ''
-        for wd in words:
-            t = (cur + ' ' + wd).strip()
-            if self.tw(t, size, bold, sp) <= maxw or not cur:
-                cur = t
-            else:
+def draw_text(cv, x, y, s, u, c, bold=False, align='l', a=1.0):
+    s = s.upper()
+    w = text_w(s, u)
+    if align == 'c':
+        x -= w // 2
+    elif align == 'r':
+        x -= w
+    for ch in s:
+        g = FONT.get(ch, FONT[' '])
+        for r in range(7):
+            row = g[r]
+            for col in range(5):
+                if row[col] == '1':
+                    cv.rect(x + col * u, y + r * u, u, u, c) if a >= 1.0 else \
+                        _blend_rect(cv, x + col * u, y + r * u, u, c, a)
+                    if bold:
+                        cv.rect(x + col * u + max(1, u // 2), y + r * u, u, u, c) if a >= 1.0 else \
+                            _blend_rect(cv, x + col * u + max(1, u // 2), y + r * u, u, c, a)
+        x += 6 * u
+    return w
+
+def _blend_rect(cv, x, y, u, c, a):
+    for yy in range(y, y + u):
+        for xx in range(x, x + u):
+            cv.blend(xx, yy, c, a)
+
+def wrap(s, u, maxw):
+    words = s.upper().split()
+    lines, cur = [], ''
+    for wd in words:
+        t = wd if not cur else cur + ' ' + wd
+        if text_w(t, u) <= maxw:
+            cur = t
+        else:
+            if cur:
                 lines.append(cur)
-                cur = wd
-        if cur:
-            lines.append(cur)
-        return lines
+            cur = wd
+    if cur:
+        lines.append(cur)
+    return lines
 
-    def para(self, x, y, s, size, c, maxw, bold=False, sp=1.2, leading=1.32):
-        lines = self.wrap(s, size, maxw, bold, sp)
-        for ln in lines:
-            self.text(x, y, ln, size, c, bold, sp)
-            y += size * leading
-        return y
+# ---------------------------------------------------------------- colours
+PAPER = (246, 241, 228)
+INK = (22, 20, 18)
+RED = (168, 30, 26)
+GREY = (92, 86, 76)
+RULE = (40, 36, 30)
 
-    def mixed(self, x, y, segs, size, maxw, leading=1.32):
-        """segs: list of (text, color, bold). Word-wraps across segments."""
-        words = []
-        for txt, c, bold in segs:
-            for wd in clean(txt).split():
-                words.append((wd, c, bold))
-        adv_sp = self.tw(' ', size, False)
-        lines, cur, curw = [], [], 0.0
-        for wd, c, bold in words:
-            w = self.tw(wd, size, bold)
-            add = w if not cur else w + adv_sp
-            if cur and curw + add > maxw:
-                lines.append(cur)
-                cur, curw = [(wd, c, bold)], w
-            else:
-                cur.append((wd, c, bold))
-                curw += add
-        if cur:
-            lines.append(cur)
-        for line_words in lines:
-            cx = x
-            for wd, c, bold in line_words:
-                self.text(cx, y, wd, size, c, bold)
-                cx += self.tw(wd, size, bold) + adv_sp
-            y += size * leading
-        return y
+cv = Canvas(W, H, PAPER)
+rng = LCG(20261203)
 
-# ------------------------------------------------------------ palette ------
-PAPER = (247, 243, 233)
-INK = (26, 26, 30)
-GREY = (74, 72, 68)
-FAINT = (150, 144, 132)
-RED = (166, 30, 26)
-DARK = (30, 32, 40)
-LCOL = {'CONFIRMED': (22, 96, 54), 'CLAIM': (178, 34, 34),
-        'REPORTED': (44, 74, 128), 'PENDING': (146, 102, 20),
-        'FORECAST': (106, 60, 140)}
+def X(v):
+    return int(v * SS)
 
-# ------------------------------------------------------------- scenes ------
-def hero(cv, x, y, w, h):
-    """Dawn in Kyiv's Obolon district: the Oasis mall after the strike."""
-    base = y + h * 0.74
-    cv.vgrad(x, y, w, base - y, (30, 42, 66), (240, 166, 98))
-    cv.ell(x + w * 0.70, base - 6, w * 0.34, h * 0.34, (255, 176, 92), 0.28)
-    cv.ell(x + w * 0.70, base - 4, w * 0.17, h * 0.18, (255, 208, 130), 0.32)
-    sil = (24, 32, 46)
-    # distant skyline blocks
-    for bx, bw, bh in [(0.02, 0.05, 0.17), (0.09, 0.04, 0.11), (0.30, 0.05, 0.13),
-                       (0.815, 0.05, 0.16), (0.885, 0.04, 0.11), (0.935, 0.05, 0.19)]:
-        cv.fill(x + w * bx, base - h * bh, w * bw, h * bh, sil)
-    # golden domes (St Sophia / St Michael's) on the horizon
-    for dx, ds in [(0.155, 1.30), (0.232, 0.95)]:
-        cv.fill(x + w * dx - 13 * ds, base - 34 * ds, 26 * ds, 34 * ds, sil)
-        cv.ell(x + w * dx, base - 36 * ds, 12 * ds, 13 * ds, (216, 166, 68))
-        cv.poly([(x + w * dx - 3 * ds, base - 47 * ds), (x + w * dx + 3 * ds, base - 47 * ds),
-                 (x + w * dx, base - 60 * ds)], (216, 166, 68))
-        cv.fill(x + w * dx - 0.7, base - 66 * ds, 1.4, 7 * ds, (216, 166, 68))
-    seed = 12345
-    def rnd():
-        nonlocal seed
-        seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
-        return seed / 0x7FFFFFFF
-    # the mall: long modern block, centre-right
-    mx, my, mw, mh = x + w * 0.345, base - h * 0.40, w * 0.435, h * 0.40
-    # smoke plume rising from the roof, drifting right
-    for sx, sy, sr, a in [(0.545, 0.335, 0.045, 0.55), (0.565, 0.27, 0.06, 0.52),
-                          (0.60, 0.205, 0.075, 0.48), (0.65, 0.145, 0.09, 0.42),
-                          (0.715, 0.095, 0.105, 0.36), (0.79, 0.06, 0.115, 0.30)]:
-        cv.ell(x + w * sx, y + h * sy, w * sr, w * sr * 0.72, (84, 86, 94), a)
-        cv.ell(x + w * sx - w * sr * 0.3, y + h * sy - w * sr * 0.25, w * sr * 0.55,
-               w * sr * 0.4, (126, 128, 136), a * 0.65)
-    cv.fill(mx, my, mw, mh, (112, 122, 138))
-    cv.fill(mx, my, mw, 5, (152, 162, 176))
-    cv.fill(mx - 4, my - 5, mw + 8, 5, (52, 58, 70))
-    cv.text(mx + 10, my + 7, "OASIS", 11, (226, 230, 236), bold=True, sp=2.2)
-    # window grid
-    for r in range(4):
-        for cix in range(16):
-            wx, wy = mx + 8 + cix * (mw - 16) / 16, my + 24 + r * (mh - 46) / 4
-            ww, wh = (mw - 16) / 16 - 4, (mh - 46) / 4 - 5
-            if 6 <= cix <= 9 and r >= 1:
-                continue  # the shattered section
-            cv.fill(wx, wy, ww, wh, (240, 200, 118) if rnd() < 0.38 else (40, 46, 58))
-    # ground-floor storefronts with awnings
-    for cix in range(8):
-        wx = mx + 8 + cix * (mw - 16) / 8
-        if 3 <= cix <= 4:
-            continue
-        cv.fill(wx, my + mh - 16, (mw - 16) / 8 - 5, 12, (30, 34, 42))
-        cv.poly([(wx - 1, my + mh - 17), (wx + (mw - 16) / 8 - 4, my + mh - 17),
-                 (wx + (mw - 16) / 8 - 8, my + mh - 11), (wx + 3, my + mh - 11)],
-                (150, 52, 44) if cix % 2 else (52, 84, 110))
-    # shattered glass front + the fire inside it
-    cv.poly([(mx + mw * 0.36, my + mh * 0.30), (mx + mw * 0.58, my + mh * 0.30),
-             (mx + mw * 0.55, my + mh), (mx + mw * 0.40, my + mh)], (20, 20, 24))
-    cv.ell(mx + mw * 0.47, my + mh * 0.80, mw * 0.16, mh * 0.30, (255, 110, 22), 0.45)
-    for fx, fr, fa in [(0.43, 0.085, 0.9), (0.49, 0.115, 0.95), (0.54, 0.08, 0.85)]:
-        cv.ell(mx + mw * fx, my + mh * 0.84, mw * fr, mh * 0.30, (255, 122, 26), fa)
-        cv.ell(mx + mw * fx, my + mh * 0.88, mw * fr * 0.55, mh * 0.18, (255, 200, 88), fa)
-    for i in range(9):  # crack lines
-        x0 = mx + mw * (0.38 + 0.02 * i)
-        cv.line(x0, my + mh * 0.32, x0 + (i - 4) * 6, my + mh * 0.97, 0.8, (200, 208, 218), 0.8)
-    # collapsed right corner
-    cv.poly([(mx + mw * 0.86, my + 2), (mx + mw, my + mh * 0.30), (mx + mw, my + mh),
-             (mx + mw * 0.90, my + mh)], (28, 30, 36))
-    # ground / street
-    cv.fill(x, base, w, h - (base - y), (44, 46, 52))
-    cv.fill(x, base, w, 2, (126, 124, 114))
-    for rx, rs in [(0.06, 26), (0.24, 18), (0.90, 20)]:
-        cv.poly([(x + w * rx - rs, base + h * 0.235), (x + w * rx + rs, base + h * 0.235),
-                 (x + w * rx + rs * 0.3, base + h * 0.125)], (28, 28, 32))
-    # rescue truck silhouette with lights
-    tx, ty = x + w * 0.615, base + h * 0.135
-    cv.fill(tx, ty, 74, 20, (14, 16, 20))
-    cv.fill(tx + 56, ty - 9, 20, 11, (14, 16, 20))
-    cv.circ(tx + 14, ty + 21, 5, (6, 6, 8))
-    cv.circ(tx + 60, ty + 21, 5, (6, 6, 8))
-    cv.circ(tx + 12, ty - 3, 2.6, (255, 64, 48))
-    cv.circ(tx + 22, ty - 3, 2.6, (96, 150, 255))
-    cv.poly([(tx + 76, ty + 2), (tx + 128, ty + 10), (tx + 76, ty + 13)], (255, 226, 150), 0.30)
-    # bare winter trees
-    for txx, tht in [(0.045, 0.30), (0.955, 0.26)]:
-        bx = x + w * txx
-        cv.line(bx, base + 4, bx, base - h * tht, 2.2, (18, 20, 24))
-        for a1, a2 in [(0.5, 0.20), (-0.5, 0.22), (0.3, 0.13), (-0.3, 0.12)]:
-            cv.line(bx, base - h * tht * 0.6, bx + w * a1 * 0.06, base - h * (tht + a2 * 0.3), 1.2, (18, 20, 24))
-    # drifting ash
-    for i in range(130):
-        ax, ay = rnd(), rnd()
-        cv.fill(x + ax * w, y + ay * h * 0.6, 1.3, 1.3, (228, 228, 232))
-    # caption bar
-    cv.blend(x, y + h - 21, w, 21, (8, 8, 10), 0.62)
-    cv.text(x + 8, y + h - 16.5, "KYIV - Dawn over Obolon: smoke rises from the Oasis mall after Thursday's strike.",
-            9.5, (238, 238, 240))
+# ================================================================ masthead
+cv.rect(0, X(6), W, X(3), INK)
+draw_text(cv, W // 2, X(14), "THE DAILY WORLD", 15, INK, bold=True, align='c')
+cv.rect(0, X(62), W, X(2), INK)
+cv.rect(0, X(66), W, X(6), INK)
+# dateline bar (inverted)
+cv.rect(0, X(76), W, X(21), INK)
+draw_text(cv, X(14), X(82), "THURSDAY 3 DECEMBER 2026", 3, PAPER, bold=True)
+draw_text(cv, W // 2, X(82), "THE WORLD'S NEWS OF ONE DAY, ON ONE PAGE", 3, PAPER, align='c')
+draw_text(cv, W - X(14), X(82), "GLOBAL EDITION · NO. 338", 3, PAPER, align='r')
 
-def hormuz_map(cv, x, y, w, h):
-    """Schematic Strait of Hormuz panel."""
-    cv.fill(x, y, w, h, (168, 196, 214))
-    land = (216, 196, 156)
-    # Iran (top)
-    cv.poly([(x, y), (x + w, y), (x + w, y + h * 0.30), (x + w * 0.72, y + h * 0.40),
-             (x + w * 0.60, y + h * 0.33), (x + w * 0.42, y + h * 0.44),
-             (x + w * 0.30, y + h * 0.30), (x + w * 0.16, y + h * 0.36), (x, y + h * 0.42)], land)
-    # Arabia (bottom left) and Oman (bottom right)
-    cv.poly([(x, y + h * 0.66), (x + w * 0.34, y + h * 0.60), (x + w * 0.46, y + h * 0.72),
-             (x + w * 0.44, y + h), (x, y + h)], land)
-    cv.poly([(x + w * 0.60, y + h), (x + w * 0.64, y + h * 0.66), (x + w * 0.78, y + h * 0.60),
-             (x + w, y + h * 0.78), (x + w, y + h)], land)
-    # shipping route (dashed, red)
-    route = [(0.06, 0.50), (0.28, 0.47), (0.47, 0.52), (0.60, 0.50), (0.80, 0.44), (0.95, 0.40)]
-    for i in range(len(route) - 1):
-        x0, y0 = x + w * route[i][0], y + h * route[i][1]
-        x1, y1 = x + w * route[i + 1][0], y + h * route[i + 1][1]
-        steps = 26
-        for s in range(0, steps, 2):
-            t0, t1 = s / steps, (s + 1) / steps
-            cv.line(x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0,
-                    x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1, 1.6, RED)
-    # tanker at the narrows, aflame
-    tx, ty = x + w * 0.52, y + h * 0.52
-    cv.poly([(tx - 13, ty), (tx + 13, ty), (tx + 9, ty + 5), (tx - 9, ty + 5)], (40, 42, 48))
-    cv.fill(tx - 3, ty - 4, 8, 4, (40, 42, 48))
-    cv.poly([(tx, ty - 13), (tx + 4.5, ty - 4), (tx, ty - 6), (tx - 4.5, ty - 4)], (255, 122, 26))
-    cv.poly([(tx, ty - 9), (tx + 2.6, ty - 4), (tx, ty - 5.5), (tx - 2.6, ty - 4)], (255, 198, 90))
-    cv.text(x + 8, y + 6, "IRAN", 10, (90, 74, 40), bold=True)
-    cv.text(x + 8, y + h - 14, "ARABIA", 9, (90, 74, 40), bold=True)
-    cv.text(x + w - 52, y + h - 14, "OMAN", 9, (90, 74, 40), bold=True)
-    cv.text(x + w - 96, y + 8, "GULF OF OMAN", 8, (52, 84, 108), bold=True)
-    cv.text(x + 8, y + h * 0.47, "PERSIAN GULF", 8, (52, 84, 108), bold=True)
-    cv.text(x + w * 0.36, y + h * 0.60, "STRAIT OF HORMUZ", 8.5, RED, bold=True)
+# ================================================================ lead text
+draw_text(cv, X(14), X(104), "UKRAINE WAR · THIRD STRAIGHT DAY OF STRIKES", 3, RED, bold=True)
+draw_text(cv, X(14), X(120), "RUSSIAN STRIKES BATTER KYIV -", 8, INK, bold=True)
+draw_text(cv, X(14), X(150), "SHOPPING CENTRE HIT, AT LEAST 24 DEAD", 8, INK, bold=True)
+draw_text(cv, X(14), X(190),
+          "Missiles and drones hit the capital before dawn and set the Oasis mall ablaze in Obolon.",
+          3, GREY)
+cv.rect(0, X(206), W, X(2), RULE)
 
-# ------------------------------------------------------------ content ------
-LEAD_DECK = ("Missiles and drones hit the capital before dawn, setting the Oasis "
-             "shopping centre ablaze in Obolon. Germany's embassy was damaged, "
-             "Berlin summoned Moscow's envoy, and Zelenskyy pleaded for air defences.")
-STRIP = ("24 KILLED ACROSS UKRAINE  \u2022  4 DEAD AT THE MALL  \u2022  "
-         "53 INJURED IN KYIV  \u2022  EMBASSY DAMAGED")
+# ================================================================ hero: dawn Kyiv
+HX, HY, HW, HH = 0, X(210), W, X(216)
+# sky gradient: deep indigo -> violet -> amber horizon
+cv.vgrad(HX, HY, HW, HH, [(0.0, (16, 20, 52)), (0.35, (52, 44, 92)),
+                          (0.62, (122, 74, 96)), (0.82, (214, 122, 62)),
+                          (1.0, (240, 168, 84))])
+# stars fading toward horizon
+for i in range(240):
+    sx = rng.next(HW)
+    sy = HY + rng.next(int(HH * 0.5))
+    fade = 1.0 - (sy - HY) / (HH * 0.55)
+    if fade > 0.15:
+        cv.blend(sx, sy, (235, 238, 255), 0.55 * fade)
+        if i % 5 == 0:
+            cv.blend(sx + 1, sy, (235, 238, 255), 0.3 * fade)
+# dawn glow, left of centre
+GX, GY = HX + int(HW * 0.34), HY + int(HH * 0.86)
+for r, a in ((300, 0.10), (210, 0.14), (130, 0.20), (70, 0.30)):
+    cv.soft_disc(GX, GY, r, (255, 196, 110), a)
+cv.disc(GX, GY, 17, (255, 224, 150))
+cv.disc(GX, GY, 11, (255, 240, 200))
 
-# (dateline, headline, body, label, source)
+def skyline(ybase, colour, seed, hmin, hmax, step):
+    r = LCG(seed)
+    x = -10
+    while x < HW:
+        bw = step + r.next(step)
+        bh = hmin + r.next(hmax - hmin)
+        cv.rect(x, ybase - bh, bw, bh, colour)
+        if r.next(3) == 0:  # rooftop notch / antenna
+            cv.rect(x + bw // 3, ybase - bh - 8, 3, 8, colour)
+        x += bw + r.next(14)
+
+HOR = HY + HH  # horizon / ground line
+# far layer
+skyline(HOR - X(58), (58, 56, 96), 11, X(18), X(46), X(16))
+# river band with dawn reflection
+cv.vgrad(0, HOR - X(58), HW, X(26), [(0.0, (96, 74, 92)), (1.0, (52, 44, 74))])
+for i in range(160):
+    rx = rng.next(HW)
+    ry = HOR - X(56) + rng.next(X(22))
+    ln = 4 + rng.next(16)
+    cv.line(rx, ry, rx + ln, ry, (255, 190, 110), 1, 0.35)
+# mid layer
+skyline(HOR - X(30), (34, 32, 58), 23, X(24), X(66), X(20))
+
+def dome(cx, base, wdt, colour, gold):
+    """Church dome: drum + onion bulb + spire + cross."""
+    cv.rect(cx - wdt // 4, base - X(16), wdt // 2, X(16), colour)
+    cv.poly([(cx - wdt // 2, base - X(14)), (cx - wdt // 3, base - X(34)),
+             (cx, base - X(48)), (cx + wdt // 3, base - X(34)),
+             (cx + wdt // 2, base - X(14))], gold)
+    cv.line(cx, base - X(48), cx, base - X(60), gold, 3)
+    cv.line(cx - X(4), base - X(55), cx + X(4), base - X(55), gold, 3)
+    cv.blend(cx - wdt // 6, base - X(30), (255, 240, 190), 0.5)
+
+GOLD = (198, 152, 52)
+dome(int(HW * 0.16), HOR - X(30), X(52), (34, 32, 58), GOLD)
+dome(int(HW * 0.225), HOR - X(30), X(38), (34, 32, 58), (178, 134, 44))
+# near layer
+skyline(HOR, (16, 15, 26), 37, X(16), X(52), X(24))
+dome(int(HW * 0.60), HOR, X(64), (16, 15, 26), GOLD)
+# lit windows in near blocks
+for i in range(130):
+    wx = rng.next(HW)
+    wy = HOR - X(46) + rng.next(X(40))
+    cv.blend(wx, wy, (255, 205, 120), 0.75)
+# the Oasis mall, right side: long block, sign, fire, smoke
+MX, MY = int(HW * 0.70), HOR - X(64)
+MW, MH = int(HW * 0.27), X(64)
+cv.rect(MX, MY, MW, MH, (24, 22, 34))
+cv.rect(MX, MY, MW, X(5), (52, 48, 66))
+for i in range(26):  # mall windows, some blown dark
+    wx = MX + X(6) + (i % 13) * X(19)
+    wy = MY + X(12) + (i // 13) * X(16)
+    cv.rect(wx, wy, X(11), X(9), (240, 190, 110) if i % 4 else (10, 10, 14))
+draw_text(cv, MX + MW // 2, MY + X(24), "OASIS", 5, (250, 246, 235), bold=True, align='c')
+# smoke plume: layered soft discs rising and drifting left
+sm = LCG(99)
+for i in range(46):
+    t = i / 46.0
+    cx = MX + int(MW * 0.62) - int(t * HW * 0.17) + sm.next(14) - 7
+    cy = MY - int(t * HH * 0.66) - sm.next(8)
+    r = int(X(13) + t * X(38))
+    tone = 52 + int(t * 48) + sm.next(12)
+    cv.soft_disc(cx, cy, r, (tone, tone - 4, tone - 2), 0.52)
+    cv.soft_disc(cx, cy, r // 2, (30, 28, 34), 0.40)
+# fire at the mall roof: halo, layered flames, bright core
+FX, FY = MX + int(MW * 0.62), MY + X(2)
+for r, a in ((X(46), 0.16), (X(30), 0.24), (X(18), 0.34)):
+    cv.soft_disc(FX, FY, r, (255, 140, 40), a)
+fl = LCG(7)
+for i in range(26):
+    fx = FX - X(16) + fl.next(X(32))
+    fh = X(8) + fl.next(X(22))
+    cv.poly([(fx - X(3), FY), (fx, FY - fh), (fx + X(3), FY)], (255, 120 + fl.next(80), 30))
+cv.disc(FX, FY - X(4), X(6), (255, 226, 150))
+for i in range(24):  # sparks
+    sx = FX - X(22) + rng.next(X(44))
+    sy = FY - X(6) - rng.next(X(30))
+    cv.blend(sx, sy, (255, 190, 90), 0.8)
+# foreground ground + street lights
+cv.rect(0, HOR, HW, HY + HH - HOR, (12, 11, 18))
+for i in range(30):
+    lx = rng.next(HW)
+    cv.blend(lx, HOR + X(3) + rng.next(X(4)), (255, 210, 130), 0.8)
+cv.rect(0, HY, W, X(2), INK)
+cv.rect(0, HY + HH, W, X(2), INK)
+
+# caption + key-fact strip
+draw_text(cv, X(14), X(430),
+          "KYIV - Dawn over Obolon: smoke rises from the Oasis mall after Thursday's strike.",
+          2, GREY)
+cv.rect(0, X(444), W, X(24), INK)
+draw_text(cv, W // 2, X(451),
+          "24 KILLED ACROSS UKRAINE · 4 DEAD AT THE MALL · 53 INJURED IN KYIV · EMBASSY DAMAGED",
+          3, PAPER, bold=True, align='c')
+
+# ================================================================ content helpers
+COLX = [X(14), X(341), X(668)]
+COLW = X(318)
+BODYU, HEADU = 2, 3
+BLH = 17             # body line pitch, SS px
+HLH = 24
+
+def story_block(head, body, label, src, head_u=HEADU):
+    """Return list of draw ops as (kind, text, u, colour, bold) lines."""
+    lines = []
+    for ln in wrap(head, head_u, COLW):
+        lines.append(('h', ln, head_u))
+    txt = body + '  ' + label + (' - ' + src if src else '')
+    for ln in wrap(txt, BODYU, COLW):
+        lines.append(('b', ln, BODYU))
+    return lines
+
+def block_h(lines):
+    h = 0
+    for kind, _, _ in lines:
+        h += HLH if kind == 'h' else BLH
+    return h
+
+def draw_block(x, y, lines):
+    for kind, ln, u in lines:
+        if kind == 'h':
+            draw_text(cv, x, y + 2, ln, u, INK, bold=True)
+            y += HLH
+        else:
+            draw_text(cv, x, y + 2, ln, u, INK)
+            y += BLH
+    return y
+
+# ================================================================ top stories row
 TOP = [
- ("RIYADH", "Syria's navy chief killed in Saudi Arabia",
-  "The navy commander and three other officers died in Saudi Arabia; debris from an intercepted Houthi missile wounded four in Riyadh.",
+ ("SYRIA NAVY CHIEF KILLED IN SAUDI ARABIA",
+  "The commander and three other officers died; debris from an intercepted Houthi missile wounded four in Riyadh.",
   "CONFIRMED", "AP"),
- ("WASHINGTON", "Nvidia chief admits chips are being smuggled",
-  "Jensen Huang told senators he believes Nvidia's AI chips reach China illicitly. Lawmakers said his top lawyer contradicted him.",
+ ("NVIDIA CHIEF: CHIPS REACH CHINA ILLICITLY",
+  "Jensen Huang told senators he believes Nvidia's AI chips reach China illicitly; his top lawyer contradicted him.",
   "CONFIRMED", "Reuters"),
- ("MARKETS", "Bitcoin plunges 14% in a single day",
-  "The cryptocurrency fell to a two-year low, and the whole crypto market slipped below $2 trillion as AI shares slid.",
-  "CONFIRMED", "Reuters"),
- ("WASHINGTON", "Senate votes unanimously to release Epstein files",
-  "The Epstein Files Transparency Act II passed without one objection, a day after the House backed it 419-4. It goes to Trump.",
+ ("SENATE UNANIMOUS FOR EPSTEIN FILES RELEASE",
+  "The Epstein Files Transparency Act II passed without one objection, a day after the House backed it 419-4.",
   "CONFIRMED", "Reuters"),
 ]
+y = X(476)
+tops = [story_block(*t) for t in TOP]
+for i, blk in enumerate(tops):
+    draw_block(COLX[i], y, blk)
+top_h = max(block_h(b) for b in tops)
+y += top_h + X(6)
+cv.rect(X(14), y, W - X(28), X(1), RULE)
+y += X(8)
 
-# (headline, tail, label)
-EUROPE = [
- ("GERMANY SUMMONS MOSCOW ENVOY", "Berlin protests as its Kyiv embassy is damaged.", "CONFIRMED"),
- ("DENMARK-FRANCE NUCLEAR PACT", "Frederiksen and Macron sign a declaration on deterrence.", "CONFIRMED"),
- ("'MACRON-BURNHAM CALL' DISMISSED AS FAKE", "Moscow summons envoys; London, Paris call it fake.", "CLAIM"),
- ("UK TO BAN RANSOM PAYMENTS", "Hospitals, schools and councils would be barred from paying hackers.", "CONFIRMED"),
-]
-MIDEAST = [
- ("GAZA TENTS FLOODED BY STORMS", "Winter storms flood 20,000+ shelters; hospitals hold days of fuel.", "CONFIRMED"),
- ("500 TROOPS FOR GAZA FORCE", "US-led chief: first troops could deploy within 60 days.", "REPORTED"),
- ("ISRAEL COALITION SHIFTS", "Six lawmakers break from Bennett's camp toward Eisenkot.", "CONFIRMED"),
- ("BEIRUT ROADS BLOCKED", "Protesters rally for a third day as a Hezbollah case is sent to court.", "CONFIRMED"),
- ("US SANCTIONS PAKISTANI BANK", "Treasury cuts UBL's UAE branches from dollar access over Iran evasion.", "CONFIRMED"),
-]
-ASIA = [
- ("INDIA EXPANDS PARLIAMENT", "Rajya Sabha passes bills to enlarge parliament and redraw the map, 177-65.", "CONFIRMED"),
- ("KIM ENDS CHINA STATE VISIT", "North Korea's leader tours Tianjin's industry after talks with Xi Jinping.", "CONFIRMED"),
- ("NEPAL DECLARES 3,915 DEAD", "August's flood-missing declared dead, incl. 623 foreigners.", "CONFIRMED"),
- ("SEOUL COURT UPHOLDS SENTENCE", "A five-year prison term stands for South Korea's former first lady.", "REPORTED"),
- ("CHINA SHOWS NEW STEALTH JET", "AVIC unveils a light fighter in crewed and uncrewed versions.", "REPORTED"),
- ("37 DEAD IN PAPUA UNREST", "Deaths reported as violence spreads across Indonesia's West Papua.", "REPORTED"),
-]
-AFRICA = [
- ("UN GUESTHOUSE HIT IN DARFUR", "A drone strike on aid workers' lodging in Nyala is condemned by the UN.", "CONFIRMED"),
- ("UAE QUITS SUDAN MEDIATION", "Abu Dhabi leaves the peace group; Khartoum's government welcomes the move.", "CONFIRMED"),
- ("UN SEEKS $2.8BN FOR HORN", "Guterres warns of famine across Sudan, South Sudan and Somalia.", "CONFIRMED"),
-]
-CLIMATE = [
- ("HOTTEST NOVEMBER ON RECORD", "Early Copernicus data put the month 2.05\u00b0C above pre-industrial levels.", "CONFIRMED"),
- ("STRONGEST EL NINO SINCE 1950", "The WMO says the record event nears its peak and will run into 2027.", "FORECAST"),
- ("MORE FOOD, MORE HUNGER", "FAO: farm output is up 62% since 2000, yet 645 million people went hungry.", "CONFIRMED"),
- ("ENCRYPTION ALARM SOUNDED", "Big Tech and the NSA urge post-quantum encryption over AI threats.", "CONFIRMED"),
-]
-AMERICAS = [
- ("SUPREME COURT SCEPTICAL", "Justices signal doubt over state bans on powerful semiautomatic rifles.", "CONFIRMED"),
- ("DOORDASH DEAL 'ILLEGAL'", "Four Senate Democrats urge the DOJ to probe the $17bn takeover.", "CONFIRMED"),
- ("CANADA MISSES CLIMATE GOAL", "PM Carney concedes the 2030 target will be missed.", "CONFIRMED"),
- ("GONZALEZ HEADS HOME", "Venezuela's opposition leader prepares to return from exile in Spain.", "REPORTED"),
-]
-NUMBERS = [
- ("24+", "killed in Ukraine"),
- ("3,915", "declared dead in Nepal"),
- ("-14%", "bitcoin in one day"),
- ("$2tn", "crypto market"),
- ("20,000", "tents flooded in Gaza"),
- ("500", "troops for the Gaza force"),
- ("$2.8bn", "UN famine appeal"),
- ("161", "yen to the dollar, a low"),
-]
-LEGEND = ("LABELS - CONFIRMED: officials or several wires agree. CLAIM: one side's "
-          "assertion, unproven. REPORTED: single-source reports. PENDING: outcome "
-          "awaited. FORECAST: a projection, not an event.")
-DATECHECK = ("DATE CHECK - Not 3 December news, so left out: Warren Buffett's death "
-             "(announced 1 Dec), Japan's 1 Dec science and football results, the NBA's "
-             "Europe plan (2 Dec). November's heat record is November data first "
-             "reported today.")
-COLOPHON = ("THE DAILY WORLD - set and drawn by program in a single pass. Sources: "
-            "Reuters, AP, AFP, BBC, Al Jazeera, Just Security, SCMP and national wires.")
+# ================================================================ panels row: Hormuz + markets
+PANEL_H = X(96)
+# --- Hormuz map panel
+PX0, PY0, PW = X(14), y, X(478)
+cv.rect(PX0, PY0, PW, PANEL_H, (178, 205, 224))
+cv.vgrad(PX0, PY0, PW, PANEL_H, [(0.0, (168, 198, 220)), (1.0, (140, 178, 205))])
+LAND = (226, 214, 178)
+# Iran (north shore)
+cv.poly([(PX0, PY0), (PX0 + PW, PY0), (PX0 + PW, PY0 + X(24)),
+         (PX0 + X(400), PY0 + X(31)), (PX0 + X(336), PY0 + X(27)),
+         (PX0 + X(306), PY0 + X(39)), (PX0 + X(268), PY0 + X(45)),
+         (PX0 + X(214), PY0 + X(34)), (PX0 + X(150), PY0 + X(25)),
+         (PX0 + X(58), PY0 + X(19)), (PX0, PY0 + X(25))], LAND)
+# Arabia (south shore) with Musandam tip
+cv.poly([(PX0, PY0 + PANEL_H), (PX0, PY0 + X(65)), (PX0 + X(120), PY0 + X(58)),
+         (PX0 + X(198), PY0 + X(54)), (PX0 + X(252), PY0 + X(47)),
+         (PX0 + X(272), PY0 + X(60)), (PX0 + X(306), PY0 + X(71)),
+         (PX0 + X(384), PY0 + X(68)), (PX0 + PW, PY0 + X(78)),
+         (PX0 + PW, PY0 + PANEL_H)], LAND)
+for i in range(7):  # coastal shading ticks
+    cv.line(PX0 + X(30 + i * 60), PY0 + X(24), PX0 + X(44 + i * 60), PY0 + X(29),
+            (198, 182, 146), 2)
+# dashed tanker route through the strait
+rt = LCG(5)
+for i in range(16):
+    t = i / 16.0
+    rx = PX0 + X(28) + int(t * X(420))
+    ry = PY0 + X(47) + int((t - 0.5) * X(8))
+    cv.disc(rx, ry, 2, (30, 60, 110))
+# sea mine on the route
+MNX, MNY = PX0 + X(268), PY0 + X(45)
+cv.disc(MNX, MNY, X(4), (24, 24, 28))
+for dx, dy in ((0, -7), (0, 7), (-7, 0), (7, 0), (-5, -5), (5, 5), (-5, 5), (5, -5)):
+    cv.line(MNX, MNY, MNX + dx, MNY + dy, (24, 24, 28), 2)
+# tanker with flame
+TKX, TKY = PX0 + X(300), PY0 + X(50)
+cv.poly([(TKX, TKY), (TKX + X(34), TKY), (TKX + X(28), TKY + X(8)),
+         (TKX + X(5), TKY + X(8))], (38, 40, 48))
+cv.rect(TKX + X(20), TKY - X(6), X(8), X(6), (38, 40, 48))
+cv.poly([(TKX + X(22), TKY - X(6)), (TKX + X(24), TKY - X(16)),
+         (TKX + X(26), TKY - X(6))], (240, 110, 30))
+cv.soft_disc(TKX + X(24), TKY - X(8), X(10), (255, 140, 40), 0.35)
+draw_text(cv, PX0 + X(10), PY0 + X(6), "IRAN", 3, (120, 104, 70), bold=True)
+draw_text(cv, PX0 + X(10), PY0 + PANEL_H - X(14), "ARABIA", 3, (120, 104, 70), bold=True)
+draw_text(cv, PX0 + PW - X(8), PY0 + X(6), "GULF OF OMAN", 3, (30, 60, 110), bold=True, align='r')
+draw_text(cv, PX0 + X(10), PY0 + X(31), "PERSIAN GULF", 2, (30, 60, 110))
+draw_text(cv, PX0 + X(150), PY0 + X(36), "STRAIT OF HORMUZ", 2, (20, 44, 84), bold=True)
+cv.rect(PX0, PY0, PW, X(1), RULE)
+cv.rect(PX0, PY0 + PANEL_H - X(1), PW, X(1), RULE)
+# --- markets panel
+KX0 = X(508)
+KW = W - X(14) - KX0
+cv.rect(KX0, y, KW, PANEL_H, (18, 22, 34))
+draw_text(cv, KX0 + X(12), y + X(8), "MARKETS - BITCOIN PLUNGES 14% IN A DAY", 3,
+          (240, 238, 230), bold=True)
+draw_text(cv, KX0 + KW - X(12), y + X(2), "-14%", 7, (235, 70, 55), bold=True, align='r')
+pts = [(0, 30), (36, 26), (70, 34), (104, 30), (138, 44), (172, 40), (206, 58),
+       (240, 52), (274, 72), (308, 66), (342, 84), (376, 92), (410, 88), (440, 100)]
+for i in range(3):
+    cv.line(KX0 + X(12), y + X(24 + i * 11), KX0 + X(452), y + X(24 + i * 11),
+            (52, 62, 82), 1)
+for i in range(len(pts) - 1):
+    cv.line(KX0 + X(12 + pts[i][0]), y + X(pts[i][1] // 4 + 16),
+            KX0 + X(12 + pts[i + 1][0]), y + X(pts[i + 1][1] // 4 + 16),
+            (235, 70, 55), 3)
+mlines = wrap("The cryptocurrency fell to a two-year low and the whole crypto market "
+              "slipped below $2 trillion as AI shares fell. CONFIRMED - Reuters",
+              BODYU, KW - X(24))
+my = y + X(58)
+for ln in mlines:
+    draw_text(cv, KX0 + X(12), my, ln, BODYU, (214, 218, 226))
+    my += BLH
+y += PANEL_H + X(4)
+# hormuz caption under map
+draw_text(cv, X(14), y - X(1),
+          "TANKER AFIRE IN HORMUZ - Iran's Guard says a tanker hit a sea mine on an "
+          "'unauthorised' route out of the strait and caught fire.  CLAIM", BODYU, RED)
+y += X(12)
+cv.rect(X(14), y, W - X(28), X(1), RULE)
+y += X(8)
 
-# ------------------------------------------------------------- layout ------
-def section(cv, x, y, title, w):
-    cv.fill(x, y + 1, 7, 7, RED)
-    cv.text(x + 11, y - 1.5, title, 11.5, INK, bold=True)
-    cv.fill(x, y + 10.5, w, 1.1, INK)
-    return y + 16
+# ================================================================ regional briefs (run-in)
+# (section, headline, body, label, source)
+BRIEFS = [
+ ("EUROPE", "GERMANY SUMMONS MOSCOW ENVOY",
+  "Berlin protests as its Kyiv embassy is damaged.", "CONFIRMED", ""),
+ ("EUROPE", "DENMARK-FRANCE NUCLEAR PACT",
+  "Frederiksen and Macron sign a declaration on deterrence.", "CONFIRMED", ""),
+ ("EUROPE", "'MACRON-BURNHAM CALL' DISMISSED AS FAKE",
+  "London, Paris and Berlin call the recording a fabrication.", "CLAIM", ""),
+ ("EUROPE", "UK TO BAN RANSOM PAYMENTS",
+  "Hospitals, schools and councils to be barred from paying hackers.", "CONFIRMED", ""),
+ ("EUROPE", "VATICAN PANEL FAULTS CHURCH ON ABUSE",
+  "Its second report faults efforts to help survivors of clergy abuse.", "CONFIRMED", "Reuters"),
+ ("EUROPE", "FRANCE POVERTY AT A 20-YEAR HIGH",
+  "5.6 million people affected in metropolitan France.", "REPORTED", ""),
+ ("MIDDLE EAST", "GAZA TENTS FLOODED BY STORMS",
+  "Winter storms flood 20,000+ shelters; hospitals hold days of fuel.", "CONFIRMED", ""),
+ ("MIDDLE EAST", "500 TROOPS FOR GAZA FORCE",
+  "US chief: first troops could deploy within 60 days.", "REPORTED", ""),
+ ("MIDDLE EAST", "ISRAEL COALITION SHIFTS",
+  "Six lawmakers break from Bennett's camp toward Eisenkot.", "CONFIRMED", ""),
+ ("MIDDLE EAST", "BEIRUT ROADS BLOCKED",
+  "Third day of rallies as a Hezbollah case is sent to court.", "CONFIRMED", ""),
+ ("MIDDLE EAST", "US SANCTIONS PAKISTANI BANK NETWORK",
+  "Treasury cuts UBL's UAE branches over Iran evasion.", "CONFIRMED", ""),
+ ("ASIA-PACIFIC", "INDIA EXPANDS PARLIAMENT",
+  "Rajya Sabha passes bills to enlarge parliament, redraw map by 17%.", "REPORTED", ""),
+ ("ASIA-PACIFIC", "KIM ENDS CHINA STATE VISIT",
+  "Kim tours Tianjin's industry after talks with Xi Jinping.", "CONFIRMED", ""),
+ ("ASIA-PACIFIC", "NEPAL DECLARES 3,915 DEAD",
+  "August's flood missing declared dead, incl. 623 foreigners.", "CONFIRMED", ""),
+ ("ASIA-PACIFIC", "SEOUL COURT UPHOLDS SENTENCE",
+  "Five-year prison term stands for South Korea's former first lady.", "REPORTED", ""),
+ ("ASIA-PACIFIC", "CHINA SHOWS STEALTH JET",
+  "AUC unveils a light fighter, crewed and uncrewed versions.", "REPORTED", ""),
+ ("ASIA-PACIFIC", "37 DEAD IN PAPUA UNREST",
+  "Violence spreads across Indonesia's West Papua.", "REPORTED", ""),
+ ("ASIA-PACIFIC", "MYANMAR JUNTA BOMBS HOSPITALS, SCHOOLS",
+  "Reuters counts at least 144 airstrikes on hospitals and schools.", "REPORTED", "Reuters"),
+ ("ASIA-PACIFIC", "MALAYSIA COURT ACQUITS MUHYIDDIN",
+  "Ex-PM cleared of sedition after a royal pardon.", "CONFIRMED", "Bernama"),
+ ("AFRICA", "UN GUESTHOUSE HIT IN DARFUR",
+  "Drone strike on aid workers' lodging in Nyala condemned by UN.", "CONFIRMED", ""),
+ ("AFRICA", "UAE QUITS SUDAN MEDIATION",
+  "Abu Dhabi leaves the peace group; Khartoum welcomes the move.", "CONFIRMED", ""),
+ ("AFRICA", "UN SEEKS $2.88BN FOR HORN",
+  "Guterres warns of famine in Sudan, South Sudan and Somalia.", "CONFIRMED", ""),
+ ("CLIMATE, SCIENCE & TECH", "HOTTEST NOVEMBER ON RECORD",
+  "Copernicus: the month was 2.05°C above pre-industrial levels.", "CONFIRMED", ""),
+ ("CLIMATE, SCIENCE & TECH", "STRONGEST EL NINO SINCE 1950",
+  "WMO: the record event nears its peak, will run into 2027.", "FORECAST", ""),
+ ("CLIMATE, SCIENCE & TECH", "MORE FOOD, MORE HUNGER",
+  "FAO: farm output up 62% since 2000, yet 545 million went hungry.", "CONFIRMED", ""),
+ ("CLIMATE, SCIENCE & TECH", "ENCRYPTION ALARM SOUNDED",
+  "Big Tech and the NSA urge post-quantum encryption over AI threats.", "CONFIRMED", ""),
+ ("THE AMERICAS", "SUPREME COURT SCEPTICAL",
+  "Justices signal doubt over state bans on semiautomatic rifles.", "CONFIRMED", ""),
+ ("THE AMERICAS", "DOORDASH DEAL 'ILLEGAL'",
+  "Four Senate Democrats urge the DOJ to probe the $17bn takeover.", "CONFIRMED", ""),
+ ("THE AMERICAS", "CANADA MISSES CLIMATE GOAL",
+  "PM Carney concedes the 2030 target will be missed.", "CONFIRMED", ""),
+ ("THE AMERICAS", "GONZALEZ HEADS HOME",
+  "Venezuela's opposition leader to return from exile in Spain.", "REPORTED", ""),
+ ("THE AMERICAS", "HAITI OPENS NEW HOSPITAL",
+  "Public hospital opens after gang violence shut the main facility.", "REPORTED", ""),
+]
 
-def top_story(cv, x, y, w, st):
-    dl, head, body, label, src = st
-    y = cv.mixed(x, y, [(dl + " - ", RED, True), (head, INK, True)], 11, w)
-    y = cv.mixed(x, y + 0.5, [(label + " \u00b7 " + src + " - ", LCOL[label], True),
-                              (body, GREY, False)], 9.9, w)
-    return y + 5
+def brief_lines(b):
+    sec, head, body, label, src = b
+    txt = head + ' - ' + body + '  ' + label + (' - ' + src if src else '')
+    return wrap(txt, BODYU, COLW), head
 
-def one_liner(cv, x, y, w, it):
-    head, tail, label = it
-    y = cv.mixed(x, y, [(head + " - ", INK, True), (tail + " ", GREY, False),
-                        ("[" + label + "]", LCOL[label], True)], 8.9, w, leading=1.16)
-    return y + 2.2
+def sec_head_h():
+    return X(15)
 
-def render():
-    cv = CV(W, H)
-    cv.fill(0, 0, W, H, PAPER)
-    M = 26
-    CW = W - 2 * M
-    # ---- masthead ----
-    cv.fill(M, 12, CW, 1.6, INK)
-    t = "THE DAILY WORLD"
-    cv.text((W - cv.tw(t, 58, False, 2.0)) / 2, 16, t, 58, INK, sp=2.0)
-    cv.fill(M, 80, CW, 2.6, INK)
-    cv.fill(M, 85.5, CW, 10.5, DARK)
-    cv.text(M + 8, 86.8, "THURSDAY 3 DECEMBER 2026", 9.5, (245, 245, 245), bold=True)
-    mid = "THE WORLD'S NEWS OF ONE DAY, ON ONE PAGE"
-    cv.text((W - cv.tw(mid, 9.5, False)) / 2, 86.8, mid, 9.5, (245, 245, 245))
-    r = "GLOBAL EDITION \u00b7 No. 338"
-    cv.text(W - M - 8 - cv.tw(r, 9.5, True), 86.8, r, 9.5, (245, 245, 245), bold=True)
-    # ---- lead ----
-    y = 100
-    cv.text(M, y, "UKRAINE WAR \u00b7 THIRD STRAIGHT DAY OF STRIKES", 11, RED, bold=True)
-    y = cv.para(M, y + 13, "RUSSIAN STRIKES BATTER KYIV - SHOPPING CENTRE HIT, AT LEAST 24 DEAD",
-                23.5, INK, CW, bold=True, sp=1.1, leading=1.14)
-    y = cv.para(M, y + 2, LEAD_DECK, 10.5, (52, 50, 48), CW, leading=1.28)
-    hy = y + 6
-    hero(cv, M, hy, CW, 140)
-    sy = hy + 148
-    cv.fill(M, sy, CW, 23, DARK)
-    cv.text((W - cv.tw(STRIP, 9.8, True)) / 2, sy + 6.5, STRIP, 9.8, (245, 245, 245), bold=True)
-    # ---- top band: two story columns + map column ----
-    ty = sy + 32
-    colw3 = (CW - 2 * 22) / 3
-    xs = [M, M + colw3 + 22, M + 2 * (colw3 + 22)]
-    y = section(cv, xs[0], ty, "TOP STORIES", colw3)
-    for st in TOP[:2]:
-        y = top_story(cv, xs[0], y, colw3, st)
-    y = section(cv, xs[1], ty, "MORE HEADLINES", colw3)
-    for st in TOP[2:]:
-        y = top_story(cv, xs[1], y, colw3, st)
-    hormuz_map(cv, xs[2], ty + 2, colw3, 100)
-    cv.mixed(xs[2], ty + 106, [("TANKER AFIRE IN HORMUZ - ", INK, True),
-                               ("Iran's Guard says a tanker hit a sea mine on an 'unauthorised' route out of the strait and caught fire. ", GREY, False),
-                               ("[CLAIM]", LCOL['CLAIM'], True)], 9.2, colw3, leading=1.24)
-    # ---- regional columns ----
-    ry = 612
-    y = section(cv, xs[0], ry, "EUROPE", colw3)
-    for it in EUROPE:
-        y = one_liner(cv, xs[0], y, colw3, it)
-    y = section(cv, xs[0], y + 5, "MIDDLE EAST", colw3)
-    for it in MIDEAST:
-        y = one_liner(cv, xs[0], y, colw3, it)
-    y = section(cv, xs[1], ry, "ASIA-PACIFIC", colw3)
-    for it in ASIA:
-        y = one_liner(cv, xs[1], y, colw3, it)
-    y = section(cv, xs[1], y + 5, "AFRICA", colw3)
-    for it in AFRICA:
-        y = one_liner(cv, xs[1], y, colw3, it)
-    y = section(cv, xs[2], ry, "CLIMATE, SCIENCE & TECH", colw3)
-    for it in CLIMATE:
-        y = one_liner(cv, xs[2], y, colw3, it)
-    y = section(cv, xs[2], y + 5, "THE AMERICAS", colw3)
-    for it in AMERICAS:
-        y = one_liner(cv, xs[2], y, colw3, it)
-    # ---- footer ----
-    fy = 964
-    cv.fill(M, fy, CW, 1.1, INK)
-    nline = "IN NUMBERS: " + "  \u00b7  ".join(n + " " + w for n, w in NUMBERS[:4])
-    cv.text(M, fy + 5, nline, 8.2, INK, bold=True)
-    cv.para(M, fy + 19, LEGEND + " " + DATECHECK, 8.0, GREY, CW, leading=1.26)
-    return cv
+# balanced column fill: pre-measure, then fill to a per-column target
+def _brief_need(b, with_sec):
+    lines, _ = brief_lines(b)
+    n = len(lines) * BLH + X(4)
+    if with_sec:
+        n += sec_head_h() + X(3)
+    return n
 
-# ------------------------------------------------------- png + output ------
-def downscale(cv):
-    out = bytearray(W * H * 3)
-    b, w2 = cv.b, cv.w
-    for yy in range(H):
-        r0 = (2 * yy) * w2 * 3
-        r1 = r0 + w2 * 3
-        o = yy * W * 3
-        for xx in range(W):
-            i0, i1 = r0 + 6 * xx, r1 + 6 * xx
-            j = o + 3 * xx
-            out[j] = (b[i0] + b[i0 + 3] + b[i1] + b[i1 + 3] + 2) // 4
-            out[j + 1] = (b[i0 + 1] + b[i0 + 4] + b[i1 + 1] + b[i1 + 4] + 2) // 4
-            out[j + 2] = (b[i0 + 2] + b[i0 + 5] + b[i1 + 2] + b[i1 + 5] + 2) // 4
-    return out
+_total = 0
+_prev = None
+for _b in BRIEFS:
+    _total += _brief_need(_b, _b[0] != _prev)
+    _prev = _b[0]
+TARGET = y + _total // 3 + X(10)
+col_y = [y, y, y]
+col = 0
+cur_sec = None
+COL_BOTTOM = X(950)
+for b in BRIEFS:
+    lines, head = brief_lines(b)
+    need = len(lines) * BLH + X(4)
+    sec_h = 0
+    if b[0] != cur_sec:
+        sec_h = sec_head_h() + X(3)
+    if col < 2 and col_y[col] + sec_h + need > min(TARGET, COL_BOTTOM) and col_y[col] > y:
+        col += 1
+        cur_sec = None
+        sec_h = sec_head_h() + X(3)
+    if b[0] != cur_sec:
+        cur_sec = b[0]
+        cv.rect(COLX[col], col_y[col], COLW, X(13), INK)
+        draw_text(cv, COLX[col] + X(5), col_y[col] + X(3), cur_sec, BODYU, PAPER, bold=True)
+        col_y[col] += sec_head_h() + X(3)
+    # draw run-in: first line starts with bold headline segment
+    yy = col_y[col]
+    first = True
+    for ln in lines:
+        if first:
+            # bold the headline portion if it fits on this line
+            hw = text_w(head, BODYU)
+            if text_w(ln, BODYU) >= hw:
+                draw_text(cv, COLX[col], yy + 1, head, BODYU, INK, bold=True)
+                rest = ln[len(head):]
+                draw_text(cv, COLX[col] + hw, yy + 1, rest, BODYU, INK)
+            else:
+                draw_text(cv, COLX[col], yy + 1, ln, BODYU, INK, bold=True)
+            first = False
+        else:
+            draw_text(cv, COLX[col], yy + 1, ln, BODYU, INK)
+        yy += BLH
+    col_y[col] = yy + X(4)
+print('columns end at SS y:', col_y, 'bottom limit:', COL_BOTTOM)
 
-def grain(img, seed=987654321):
-    """Deterministic fine grain for a printed-paper feel."""
-    st = seed
-    for i in range(0, len(img), 3):
-        st = (st * 1103515245 + 12345) & 0x7FFFFFFF
-        d = 0 if (st >> 8) % 2 == 0 else (st >> 16) % 5 - 2
+# ================================================================ footer
+fy = X(956)
+cv.rect(0, fy, W, X(2), INK)
+draw_text(cv, X(14), fy + X(6),
+          "IN NUMBERS: 24+ killed in Ukraine · 3,915 declared dead in Nepal · -14% bitcoin in one day · $2tn crypto market",
+          BODYU, INK, bold=True)
+draw_text(cv, X(14), fy + X(20),
+          "LABELS: CONFIRMED: officials or several wires agree. CLAIM: one side's assertion, unproven. REPORTED: single-source reports. FORECAST: a projection, not an event.",
+          BODYU, GREY)
+draw_text(cv, X(14), fy + X(33),
+          "DATE CHECK - Not 3 December news, so left out: Warren Buffett's death (announced 1 Dec), Japan's 1 Dec science and football results, the NBA's Europe plan (2 Dec).",
+          BODYU, GREY)
+draw_text(cv, X(14), fy + X(46),
+          "November's record heat is November data first reported today. · The Daily World is drawn entirely in code.",
+          BODYU, GREY)
+cv.rect(0, X(1016), W, X(3), INK)
+
+# ================================================================ grain + downscale + PNG
+g = LCG(4242)
+px = cv.px
+for i in range(0, len(px), 3):
+    n = g.next(5) - 2
+    for k in range(3):
+        v = px[i + k] + n
+        px[i + k] = 0 if v < 0 else (255 if v > 255 else v)
+
+out = bytearray(FW * FH * 3)
+for yy in range(FH):
+    for xx in range(FW):
+        i0 = ((yy * 2) * W + xx * 2) * 3
+        i1 = i0 + 3
+        i2 = i0 + W * 3
+        i3 = i2 + 3
+        o = (yy * FW + xx) * 3
         for k in range(3):
-            v = img[i + k] + d
-            img[i + k] = 0 if v < 0 else (255 if v > 255 else v)
-    return img
+            out[o + k] = (px[i0 + k] + px[i1 + k] + px[i2 + k] + px[i3 + k]) // 4
 
 def paeth(a, b, c):
     p = a + b - c
@@ -613,40 +683,45 @@ def paeth(a, b, c):
         return a
     return b if pb <= pc else c
 
-def encode_png(img, w, h):
-    stride = w * 3
-    raw = bytearray()
-    prev = bytes(stride)
-    for yy in range(h):
-        row = bytes(img[yy * stride:(yy + 1) * stride])
-        cands = []
-        sub = bytes((row[i] - (row[i - 3] if i >= 3 else 0)) & 255 for i in range(stride))
-        up = bytes((row[i] - prev[i]) & 255 for i in range(stride))
-        pae = bytes((row[i] - paeth(row[i - 3] if i >= 3 else 0, prev[i],
-                                     prev[i - 3] if i >= 3 else 0)) & 255 for i in range(stride))
-        for ftype, data in ((0, row), (1, sub), (2, up), (4, pae)):
-            score = sum(abs(v - 256 if v > 127 else v) for v in data[::7])
-            cands.append((score, ftype, data))
-        cands.sort(key=lambda t: t[0])
-        raw.append(cands[0][1])
-        raw.extend(cands[0][2])
-        prev = row
-    def chunk(tag, data):
-        return (struct.pack(">I", len(data)) + tag + data +
-                struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
-    png = b"\x89PNG\r\n\x1a\n"
-    png += chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
-    png += chunk(b"IDAT", zlib.compress(bytes(raw), 9))
-    png += chunk(b"IEND", b"")
-    return png
+raw = bytearray()
+prev = bytearray(FW * 3)
+for yy in range(FH):
+    row = out[yy * FW * 3:(yy + 1) * FW * 3]
+    best, bestcost = None, None
+    for f in (0, 1, 2, 4):
+        enc = bytearray(len(row))
+        cost = 0
+        for i, v in enumerate(row):
+            a = row[i - 3] if i >= 3 else 0
+            b = prev[i]
+            c = prev[i - 3] if i >= 3 else 0
+            if f == 0:
+                e = v
+            elif f == 1:
+                e = (v - a) & 0xFF
+            elif f == 2:
+                e = (v - b) & 0xFF
+            else:
+                e = (v - paeth(a, b, c)) & 0xFF
+            enc[i] = e
+            cost += e if e < 128 else 256 - e
+        if bestcost is None or cost < bestcost:
+            best, bestcost = bytes([f]) + bytes(enc), cost
+    raw += best
+    prev = bytearray(row)
 
-def main():
-    outdir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
-    os.makedirs(outdir, exist_ok=True)
-    img = grain(downscale(render()))
-    data = encode_png(img, W, H)
-    with open(os.path.join(outdir, "entry.png"), "wb") as f:
-        f.write(data)
+def chunk(tag, data):
+    return (struct.pack('>I', len(data)) + tag + data +
+            struct.pack('>I', zlib.crc32(tag + data) & 0xFFFFFFFF))
 
-if __name__ == "__main__":
-    main()
+png = (b'\x89PNG\r\n\x1a\n' +
+       chunk(b'IHDR', struct.pack('>IIBBBBB', FW, FH, 8, 2, 0, 0, 0)) +
+       chunk(b'IDAT', zlib.compress(bytes(raw), 9)) +
+       chunk(b'IEND', b''))
+
+outdir = os.environ.get('MAKEFUN_OUTPUT_DIR', '/output')
+os.makedirs(outdir, exist_ok=True)
+path = os.path.join(outdir, 'entry.png')
+with open(path, 'wb') as fh:
+    fh.write(png)
+print('wrote', path, len(png), 'bytes')
